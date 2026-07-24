@@ -250,6 +250,12 @@ tbody tr:hover{background:#FAFBFE;}
 .pay-btn{padding:8px 4px; border:1px solid var(--border); border-radius:8px; font-size:11px; font-weight:600; background:#fff; text-align:center;}
 .pay-btn.active{border-color:var(--blue); background:#E7F3FC; color:var(--blue-dark);}
 
+.cust-search-item{padding:10px 12px; border-radius:8px; cursor:pointer; border:1px solid transparent; margin-bottom:3px;}
+.cust-search-item:hover{background:#F8F9FC;}
+.cust-search-item.active{background:#E7F3FC; border-color:var(--blue);}
+.cust-search-item .csi-name{font-weight:600; font-size:13px;}
+.cust-search-item .csi-meta{font-size:11px; color:#8b93a3; margin-top:2px;}
+
 /* ---------- receipt (printable) ---------- */
 .receipt{font-family:var(--font-mono); font-size:12px; width:300px; margin:0 auto; color:#111;}
 .receipt .r-center{text-align:center;}
@@ -306,6 +312,7 @@ let session = null;         // {id, username, fullName, role, permissions}
 let currentView = 'dashboard';
 let posCart = [];           // {productId, name, price, qty, sku}
 let posCustomerId = '';
+let customerModalContext = null; // 'pos' when the Add Customer modal was opened from the POS customer search
 let posPayMethod = 'cash';
 let posDiscount = 0;        // percent
 let lastSale = null;
@@ -822,10 +829,12 @@ function renderPOS(){
         </div>
         <div class="field" style="margin:12px 0 0;">
           <label>Customer</label>
-          <select id="pos-customer-select">
-            <option value="">Walk-in Customer</option>
-            ${DB.customers.map(c=>`<option value="${c.id}" ${posCustomerId===c.id?'selected':''}>${escapeHtml(c.name)} ${c.phone?'— '+escapeHtml(c.phone):''}</option>`).join('')}
-          </select>
+          <div class="flex-gap">
+            <button type="button" class="btn btn-sm" id="pos-customer-search-btn" style="flex:1; justify-content:flex-start; font-weight:600;">
+              <span>&#128269;</span><span id="pos-customer-display">${escapeHtml(getPosCustomerLabel())}</span>
+            </button>
+            ${posCustomerId ? `<button type="button" class="btn btn-sm btn-icon" id="pos-customer-clear-btn" title="Remove customer">&times;</button>` : ''}
+          </div>
         </div>
       </div>
       <div class="ticket-items">
@@ -848,6 +857,76 @@ function renderPOS(){
       ${renderTicketTotals()}
     </div>
   </div>`;
+}
+function getPosCustomerLabel(){
+  if(!posCustomerId) return 'Walk-in Customer';
+  const c = DB.customers.find(x=>x.id===posCustomerId);
+  return c ? (c.name + (c.phone ? ' — '+c.phone : '')) : 'Walk-in Customer';
+}
+function openPosCustomerSearchModal(){
+  const html = `
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head"><h3>Select Customer</h3><button class="close-x" id="modal-close">&times;</button></div>
+      <div class="modal-body">
+        <div class="search-input" style="margin-bottom:12px;">
+          <span class="si-ic">&#128269;</span>
+          <input type="text" id="pcs-search" placeholder="Search by name or phone…">
+        </div>
+        <div id="pcs-results" style="max-height:340px; overflow-y:auto;"></div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <button class="btn btn-sm" id="pcs-add-new">+ Add New Customer</button>
+        <button class="btn" id="modal-cancel">Close</button>
+      </div>
+    </div>
+  </div>`;
+  document.body.insertAdjacentHTML('beforeend', html);
+  document.getElementById('modal-close').onclick = closeModal;
+  document.getElementById('modal-cancel').onclick = closeModal;
+  document.getElementById('modal-backdrop').addEventListener('click',(e)=>{ if(e.target.id==='modal-backdrop') closeModal(); });
+  const resultsEl = document.getElementById('pcs-results');
+  resultsEl.innerHTML = renderPosCustomerResultsHTML('');
+  bindPosCustomerResultClicks();
+  const searchInput = document.getElementById('pcs-search');
+  searchInput.focus();
+  searchInput.addEventListener('input', (e)=>{
+    resultsEl.innerHTML = renderPosCustomerResultsHTML(e.target.value);
+    bindPosCustomerResultClicks();
+  });
+  document.getElementById('pcs-add-new').onclick = ()=>{
+    closeModal();
+    customerModalContext = 'pos';
+    openCustomerModal(null);
+  };
+}
+function renderPosCustomerResultsHTML(query){
+  const q = query.trim().toLowerCase();
+  const items = DB.customers.filter(c=> !q || c.name.toLowerCase().includes(q) || (c.phone||'').toLowerCase().includes(q) || (c.email||'').toLowerCase().includes(q));
+  let html = `
+    <div class="cust-search-item ${!posCustomerId?'active':''}" data-select-customer="">
+      <div class="csi-name">Walk-in Customer</div>
+      <div class="csi-meta">No customer record attached to this sale</div>
+    </div>`;
+  if(q && items.length===0){
+    html += `<div class="empty-state" style="padding:22px 10px;"><p class="small-note">No customers match "${escapeHtml(query)}".</p></div>`;
+  }else{
+    html += items.map(c=>`
+      <div class="cust-search-item ${posCustomerId===c.id?'active':''}" data-select-customer="${c.id}">
+        <div class="csi-name">${escapeHtml(c.name)}</div>
+        <div class="csi-meta">${escapeHtml(c.phone||'—')}${c.email?' &middot; '+escapeHtml(c.email):''}</div>
+      </div>`).join('');
+  }
+  return html;
+}
+function bindPosCustomerResultClicks(){
+  document.querySelectorAll('[data-select-customer]').forEach(el=>{
+    el.addEventListener('click', ()=>{
+      posCustomerId = el.getAttribute('data-select-customer') || '';
+      closeModal();
+      rerenderContent();
+    });
+  });
 }
 function computePosTotals(){
   const subtotal = posCart.reduce((a,i)=>a+i.price*i.qty,0);
@@ -913,8 +992,10 @@ function bindPOSEvents(){
   document.querySelectorAll('[data-qty-dec]').forEach(el=>el.addEventListener('click',()=>{ changeQty(+el.getAttribute('data-qty-dec'), -1); }));
   document.querySelectorAll('[data-cart-remove]').forEach(el=>el.addEventListener('click',()=>{ posCart.splice(+el.getAttribute('data-cart-remove'),1); rerenderContent(); }));
 
-  const custSel = document.getElementById('pos-customer-select');
-  if(custSel) custSel.addEventListener('change', (e)=>{ posCustomerId = e.target.value; });
+  const custBtn = document.getElementById('pos-customer-search-btn');
+  if(custBtn) custBtn.addEventListener('click', openPosCustomerSearchModal);
+  const custClear = document.getElementById('pos-customer-clear-btn');
+  if(custClear) custClear.addEventListener('click', ()=>{ posCustomerId=''; rerenderContent(); });
 
   const discInput = document.getElementById('pos-discount');
   if(discInput) discInput.addEventListener('input', (e)=>{
@@ -1272,9 +1353,10 @@ function openCustomerModal(id){
     </div>
   </div>`;
   document.body.insertAdjacentHTML('beforeend', html);
-  document.getElementById('modal-close').onclick = closeModal;
-  document.getElementById('modal-cancel').onclick = closeModal;
-  document.getElementById('modal-backdrop').addEventListener('click',(e)=>{ if(e.target.id==='modal-backdrop') closeModal(); });
+  const cancelPosContext = ()=>{ customerModalContext=null; closeModal(); };
+  document.getElementById('modal-close').onclick = cancelPosContext;
+  document.getElementById('modal-cancel').onclick = cancelPosContext;
+  document.getElementById('modal-backdrop').addEventListener('click',(e)=>{ if(e.target.id==='modal-backdrop') cancelPosContext(); });
   document.getElementById('modal-save').onclick = saveCustomerFromModal;
 }
 async function saveCustomerFromModal(){
@@ -1290,13 +1372,19 @@ async function saveCustomerFromModal(){
   const btn = document.getElementById('modal-save');
   btn.disabled=true; btn.textContent='Saving…';
   try{
+    let newId = null;
     if(editingCustomerId){
       const c = DB.customers.find(x=>x.id===editingCustomerId);
       Object.assign(c, data);
     }else{
-      DB.customers.push({id:uid('cust'), ...data, totalPurchases:0, createdAt: nowISO()});
+      newId = uid('cust');
+      DB.customers.push({id:newId, ...data, totalPurchases:0, createdAt: nowISO()});
     }
     await saveCollection('customers');
+    if(newId && customerModalContext==='pos'){
+      posCustomerId = newId;
+    }
+    customerModalContext = null;
     toast('Customer saved.', 'ok');
     closeModal();
     rerenderContent();
